@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WireGuard subnet planner: tunnel range, peer addresses and LAN conflicts</title>
+<meta name="description" content="Pick the tunnel subnet for a self-hosted WireGuard server, check it against your home, office and Docker ranges, and get one Address and AllowedIPs line per peer. Runs in your browser.">
+<link rel="canonical" href="https://ricco020.github.io/wireguard-subnet-planner/">
+<style>
+:root{--ink:#22301f;--paper:#f3efe4;--accent:#a8431f;--ok:#2f6b3a;--muted:#62685a}
+body{font-family:Georgia,"Iowan Old Style",serif;background:var(--paper);color:var(--ink);max-width:780px;margin:0 auto;padding:2rem 1.2rem;line-height:1.55}
+h1{font-size:1.65rem;margin:.2rem 0 1rem}
+fieldset{border:2px solid var(--ink);padding:.8rem 1rem;margin:1rem 0;background:#fff}
+label{display:block;margin:.45rem 0 .1rem;font-weight:bold;font-size:.95rem}
+input,textarea{font:15px "DejaVu Sans Mono",Menlo,monospace;padding:.3rem .4rem;border:1px solid var(--ink)}
+input{width:14rem}textarea{width:100%;height:4.5rem}
+button{font:inherit;padding:.45rem .8rem;border:2px solid var(--ink);background:var(--ink);color:var(--paper);cursor:pointer;margin-top:.6rem}
+pre{background:#fff;border:1px solid #c8c4b6;padding:.7rem;overflow:auto;font-size:.88rem}
+.bad{color:var(--accent);font-weight:bold}.good{color:var(--ok);font-weight:bold}
+code{font-family:"DejaVu Sans Mono",Menlo,monospace;background:#fff;padding:0 .25rem}
+.note{color:var(--muted)}
+</style>
+</head>
+<body>
+<h1>WireGuard subnet planner</h1>
+<p>A WireGuard server needs a private range for the tunnel itself. Pick one that is already used by the network a client sits on (the home router at <code>192.168.1.0/24</code>, an office on <code>10.0.0.0/8</code>, Docker's default <code>172.17.0.0/16</code>) and that client loses either the tunnel or its own LAN, with no error message. This page checks a candidate range against the networks you list, tells you how many peers fit, and writes the address lines for each peer.</p>
+<p class="note">Everything is computed in this page. No request leaves your browser.</p>
+
+<fieldset>
+<label for="sub">Tunnel subnet (IPv4 CIDR)</label><input id="sub" value="10.66.66.0/24">
+<label for="n">Number of peers (clients)</label><input id="n" type="number" min="1" value="4">
+<label for="lans">Networks your clients use (one CIDR per line or comma separated)</label>
+<textarea id="lans">192.168.1.0/24
+192.168.0.0/24
+172.17.0.0/16
+100.64.0.0/10</textarea>
+<p class="note">Defaults: the two most common home router ranges, Docker's default bridge, and the CGNAT range that Tailscale and many mobile carriers use. Replace them with the ranges you actually see (<code>ip -4 addr</code> on Linux, <code>ipconfig</code> on Windows).</p>
+<button id="go">Check and plan</button>
+</fieldset>
+
+<div id="out"></div>
+
+<h2>How the addresses are assigned</h2>
+<p>The first usable address goes to the server interface (<code>Address</code> in <code>wg0.conf</code>). Each peer then takes the next one. On the server, each <code>[Peer]</code> gets <code>AllowedIPs</code> with its single address as a <code>/32</code>: that is how WireGuard knows which peer a packet belongs to, so two peers must never share it. On the client, <code>Address</code> uses the tunnel prefix, and <code>AllowedIPs = 0.0.0.0/0, ::/0</code> sends all traffic through the tunnel.</p>
+<p>Ranges in <code>10.0.0.0/8</code> are the easiest place to find a free <code>/24</code>, as long as you avoid <code>10.0.0.0/24</code> and <code>10.0.1.0/24</code>, which many routers and corporate networks already hand out. A <code>/24</code> holds 253 peers after the server, which is more than a personal VPN ever needs.</p>
+<p>These lines slot into a full server setup. The complete walkthrough on a budget VPS (ordering, SSH hardening, UFW, <code>wg0.conf</code>, the first peer, leak tests) uses the same <code>10.66.66.0/24</code> default as this page: <a href="https://www.vpnsmith.com/en/blog/contabo-vps-vpn-setup-step-by-step">VPNSmith's step-by-step Contabo VPS VPN setup guide</a>.</p>
+
+<p class="note">Source on <a href="https://github.com/ricco020/wireguard-subnet-planner">GitHub</a>. MIT licence.</p>
+
+<script>
+function ip2n(s){var p=s.trim().split('.');if(p.length!==4)return null;var n=0;for(var i=0;i<4;i++){var v=Number(p[i]);if(!/^\d+$/.test(p[i])||v>255)return null;n=n*256+v}return n}
+function n2ip(n){return[(n>>>24)&255,(n>>>16)&255,(n>>>8)&255,n&255].join('.')}
+function cidr(s){var m=s.trim().match(/^([\d.]+)\/(\d{1,2})$/);if(!m)return null;var a=ip2n(m[1]),p=Number(m[2]);if(a===null||p>32)return null;var size=Math.pow(2,32-p);var base=a-(a%size);return{base:base,end:base+size-1,p:p,txt:n2ip(base)+'/'+p,aligned:base===a}}
+function priv(c){var r=[cidr('10.0.0.0/8'),cidr('172.16.0.0/12'),cidr('192.168.0.0/16')];return r.some(function(x){return c.base>=x.base&&c.end<=x.end})}
+function esc(s){return s.replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c]})}
+document.getElementById('go').onclick=function(){
+var o=document.getElementById('out'),h='';
+var t=cidr(document.getElementById('sub').value);
+if(!t){o.innerHTML='<p class="bad">The tunnel subnet is not a valid IPv4 CIDR (example: 10.66.66.0/24).</p>';return}
+var n=Math.max(1,parseInt(document.getElementById('n').value,10)||1);
+if(!t.aligned)h+='<p class="bad">Not a network address: '+esc(document.getElementById('sub').value)+' was read as '+t.txt+'.</p>';
+if(!priv(t))h+='<p class="bad">'+t.txt+' is not in a private range (10/8, 172.16/12, 192.168/16). Use a private range for the tunnel.</p>';
+var lans=document.getElementById('lans').value.split(/[\s,]+/).filter(Boolean),hits=[],bad=[];
+lans.forEach(function(l){var c=cidr(l);if(!c){bad.push(l);return}if(c.base<=t.end&&t.base<=c.end)hits.push(c.txt)});
+if(bad.length)h+='<p class="bad">Ignored (not a CIDR): '+esc(bad.join(', '))+'</p>';
+h+=hits.length?'<p class="bad">Overlap with: '+hits.join(', ')+'. A client sitting on that network will route those addresses to the wrong side. Pick another range.</p>':'<p class="good">No overlap with the '+(lans.length-bad.length)+' networks listed.</p>';
+var usable=t.p>=31?0:Math.pow(2,32-t.p)-2,cap=usable-1;
+if(cap<n){h+='<p class="bad">'+t.txt+' has '+Math.max(cap,0)+' peer addresses after the server. You asked for '+n+'. Use a shorter prefix (for example /24).</p>';o.innerHTML=h;return}
+h+='<p>'+t.txt+': '+usable+' usable addresses, 1 for the server, '+cap+' for peers ('+n+' used here).</p>';
+var srv=t.base+1,s='# /etc/wireguard/wg0.conf (server)\n[Interface]\nAddress = '+n2ip(srv)+'/'+t.p+'\nListenPort = 51820\nPrivateKey = <server private key>\n';
+var c='';
+for(var i=1;i<=n;i++){var a=n2ip(srv+i);s+='\n[Peer]\n# peer '+i+'\nPublicKey = <peer '+i+' public key>\nAllowedIPs = '+a+'/32\n';
+c+='# peer '+i+' client config\n[Interface]\nAddress = '+a+'/'+t.p+'\nPrivateKey = <peer '+i+' private key>\nDNS = 1.1.1.1\n\n[Peer]\nPublicKey = <server public key>\nEndpoint = <server IP>:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n\n'}
+h+='<h2>Server side</h2><pre>'+esc(s)+'</pre><h2>Client side</h2><pre>'+esc(c.trim())+'</pre>';
+o.innerHTML=h};
+document.getElementById('go').click();
+</script>
+</body>
+</html>
